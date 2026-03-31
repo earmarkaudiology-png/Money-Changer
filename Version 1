@@ -1,0 +1,1668 @@
+var MoneyChanger = MoneyChanger || (function () {
+    'use strict';
+
+    var SCRIPT = 'MoneyChanger';
+    var VERSION = '0.1.5';
+    var STATE = 'MONEY_CHANGER_API';
+
+    var CONFIG = {
+        coinAttrs: {
+            pp: 'pp',
+            gp: 'gp',
+            ep: 'ep',
+            sp: 'sp',
+            cp: 'cp'
+        },
+        coinValuesCp: {
+            pp: 1000,
+            gp: 100,
+            ep: 50,
+            sp: 10,
+            cp: 1
+        },
+        preserveSheetCoins: true,
+        displayAllCoinTypes: true,
+        allowedWithdrawalCoins: ['pp', 'gp', 'ep', 'sp', 'cp'],
+        allowedExchangeTargetCoins: ['pp', 'gp', 'ep', 'sp', 'cp'],
+        transactionLogLimit: 25,
+        reactionAttr: 'reactionbonus',
+        monthlyMaintenancePct: 0.1,
+        storageFeeGp: 5,
+        defaultLoanTermDays: 30,
+        defaultReserveGpBySize: {
+            hamlet: 250,
+            village: 750,
+            smalltown: 2000,
+            largetown: 6000,
+            city: 20000
+        },
+        loanCapGpBySize: {
+            hamlet: 250,
+            village: 500,
+            smalltown: 1000,
+            largetown: 2500,
+            city: 10000
+        },
+        colors: {
+            panelBg: '#111111',
+            panelBorder: '#666666',
+            text: '#f0f0f0',
+            subtext: '#cccccc',
+            primaryBg: '#1d5f9b',
+            primaryBorder: '#53a3e0',
+            reportBg: '#245b2a',
+            reportBorder: '#56b862',
+            warnBg: '#9b6b00',
+            warnBorder: '#d6b24d',
+            dangerBg: '#8b1d1d',
+            dangerBorder: '#d96a6a',
+            buttonBg: '#000000',
+            buttonBorder: '#ffb703',
+            buttonText: '#ffcc66'
+        },
+        randomNames: [
+            'Abel', 'Aldric', 'Bennit', 'Branik', 'Cassian', 'Corvin', 'Darrik', 'Edric', 'Farlan', 'Garron',
+            'Hob', 'Ivor', 'Joric', 'Kellin', 'Loras', 'Merric', 'Naren', 'Orin', 'Perrin', 'Quint',
+            'Roder', 'Soren', 'Tarin', 'Ulric', 'Varric', 'Wendell', 'Yorik', 'Zaren'
+        ],
+        haggleGood: [
+            'For a known customer, I can narrow the margin a little.',
+            'Your face is familiar enough to shave a bit off the fee.',
+            'You have done business here before. I can meet you partway.'
+        ],
+        haggleBad: [
+            'Coin changing is not charity.',
+            'Risk has a price.',
+            'Unknown names pay the wider margin.'
+        ]
+    };
+
+    var whisperTarget = '';
+
+    function stateInit() {
+        state[STATE] = state[STATE] || {};
+        state[STATE].version = VERSION;
+        state[STATE].currentDay = toNumber(state[STATE].currentDay, 0);
+        state[STATE].nextChangerId = toNumber(state[STATE].nextChangerId, 1);
+        state[STATE].nextQuoteId = toNumber(state[STATE].nextQuoteId, 1);
+        state[STATE].changers = state[STATE].changers || {};
+        state[STATE].accounts = state[STATE].accounts || {};
+        state[STATE].quotes = state[STATE].quotes || {};
+        log(SCRIPT + ' v' + VERSION + ' ready.');
+    }
+
+    function registerEventHandlers() {
+        on('chat:message', handleInput);
+    }
+
+    function esc(s) {
+        return String(s || '')
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function send(html) {
+        if (whisperTarget) {
+            sendChat('', '/w "' + whisperTarget.replace(/"/g, '') + '" ' + html);
+        } else {
+            sendChat('', '/direct ' + html);
+        }
+    }
+
+    function sendGM(html) {
+        sendChat(SCRIPT, '/w gm ' + html);
+    }
+
+    function box(title, body) {
+        return '<div style="background:' + CONFIG.colors.panelBg + ';border:1px solid ' + CONFIG.colors.panelBorder + ';padding:10px;max-width:560px;color:' + CONFIG.colors.text + ';">' +
+            '<div style="font-size:20px;font-weight:bold;margin-bottom:8px;">' + esc(title) + '</div>' + body + '</div>';
+    }
+
+    function line(label, value) {
+        return '<div style="margin:2px 0;"><b>' + esc(label) + ':</b> ' + value + '</div>';
+    }
+
+    function sectionHeader(title) {
+        return '<div style="font-weight:bold;margin:10px 0 4px 0;border-top:1px solid #333;padding-top:6px;">' + esc(title) + '</div>';
+    }
+
+    function btn(label, command, bg, border, width) {
+        return '<a style="display:inline-block;text-align:center;margin:4px 6px 4px 0;padding:6px 8px;min-width:' + (width || 110) +
+            'px;color:' + CONFIG.colors.buttonText + ';background:' + (bg || CONFIG.colors.buttonBg) + ';border:1px solid ' +
+            (border || CONFIG.colors.buttonBorder) + ';text-decoration:none;" href="' + esc(command) + '">' + esc(label) + '</a>';
+    }
+
+    function btnDanger(label, command, width) {
+        return '<a style="display:inline-block;text-align:center;margin:4px 6px 4px 0;padding:6px 8px;min-width:' + (width || 110) +
+            'px;color:white;background:' + CONFIG.colors.dangerBg + ';border:1px solid ' + CONFIG.colors.dangerBorder +
+            ';text-decoration:none;" href="' + esc(command) + '">' + esc(label) + '</a>';
+    }
+
+    function menuCommand(changerId) {
+        return changerId ? ('!changer-menu --changer|' + changerId) : '!changer-menu';
+    }
+
+    function menuBtn(changerId, label, width) {
+        return btn(label || 'Return to Menu', menuCommand(changerId), CONFIG.colors.reportBg, CONFIG.colors.reportBorder, width || 125);
+    }
+
+    function withMenuButton(body, changerId, label, width) {
+        return body + '<div style="margin-top:8px;">' + menuBtn(changerId, label, width) + '</div>';
+    }
+
+    function rulesCommand(changerId) {
+        return changerId ? ('!changer-rules --changer|' + changerId) : '!changer-rules';
+    }
+
+    function rulesBtn(changerId, label, width) {
+        return btn(label || 'Money Exchange Rules', rulesCommand(changerId), CONFIG.colors.warnBg, CONFIG.colors.warnBorder, width || 150);
+    }
+
+    function parseArgs(content) {
+        var args = {};
+        var s = String(content || '');
+        var i = s.indexOf(' --');
+        while (i !== -1) {
+            i += 3;
+            var keyEnd = s.indexOf('|', i);
+            if (keyEnd === -1) break;
+            var key = s.substring(i, keyEnd).toLowerCase();
+            var next = s.indexOf(' --', keyEnd + 1);
+            var val = (next === -1 ? s.substring(keyEnd + 1) : s.substring(keyEnd + 1, next)).trim();
+            args[key] = val;
+            i = next;
+        }
+        return args;
+    }
+
+    function toNumber(value, defaultValue) {
+        var n = Number(value);
+        return isNaN(n) ? (defaultValue || 0) : n;
+    }
+
+    function clamp(n, min, max) {
+        return Math.max(min, Math.min(max, n));
+    }
+
+    function round2(n) {
+        return Math.round(n * 100) / 100;
+    }
+
+    function rollInteger(min, max) {
+        return Math.floor(Math.random() * (max - min + 1)) + min;
+    }
+
+    function randomName() {
+        return CONFIG.randomNames[rollInteger(0, CONFIG.randomNames.length - 1)];
+    }
+
+    function randomHaggleLine(good) {
+        var pool = good ? CONFIG.haggleGood : CONFIG.haggleBad;
+        return pool[rollInteger(0, pool.length - 1)];
+    }
+
+    function allowedWithdrawalCoins() {
+        return _.filter(CONFIG.allowedWithdrawalCoins || [], function (coin) {
+            return !!coinValueCp(coin);
+        });
+    }
+
+    function allowedExchangeTargetCoins() {
+        return _.filter(CONFIG.allowedExchangeTargetCoins || [], function (coin) {
+            return !!coinValueCp(coin);
+        });
+    }
+
+    function initAccountCollections(account) {
+        if (!account) return;
+        account.transactions = account.transactions || [];
+        account.loans = account.loans || {};
+        account.storage = account.storage || {};
+    }
+
+    function logTransaction(changer, character, account, type, details) {
+        initAccountCollections(account);
+        account.transactions.unshift({
+            day: state[STATE].currentDay,
+            type: String(type || '').toLowerCase(),
+            details: String(details || ''),
+            changerId: changer ? changer.id : '',
+            changerName: changer ? String(changer.name || '') : '',
+            charId: character ? character.id : '',
+            charName: character ? String(character.get('name') || '') : ''
+        });
+        if (account.transactions.length > CONFIG.transactionLogLimit) {
+            account.transactions = account.transactions.slice(0, CONFIG.transactionLogLimit);
+        }
+    }
+
+    function transactionHistoryHtml(account) {
+        initAccountCollections(account);
+        if (!account.transactions.length) return '<div style="color:' + CONFIG.colors.subtext + ';">No transactions recorded.</div>';
+        var html = '';
+        _.each(account.transactions, function (tx) {
+            html += '<div style="margin:6px 0;padding:6px;border:1px solid #333;">' +
+                line('Day', String(toNumber(tx.day, 0))) +
+                line('Type', esc(String(tx.type || ''))) +
+                '<div>' + esc(String(tx.details || '')) + '</div>' +
+            '</div>';
+        });
+        return html;
+    }
+
+    function getObjById(type, id) {
+        if (!id) return null;
+        return getObj(type, id) || null;
+    }
+
+    function getCharacterByTokenId(tokenId) {
+        var token = getObjById('graphic', tokenId);
+        if (!token) return null;
+        var rep = token.get('represents');
+        return rep ? getObjById('character', rep) : null;
+    }
+
+    function getSelectedCharacter(msg) {
+        if (!msg.selected || !msg.selected.length) return null;
+        return getCharacterByTokenId(msg.selected[0]._id);
+    }
+
+    function canControl(playerid, character) {
+        if (!character) return false;
+        if (playerIsGM(playerid)) return true;
+        var controlled = String(character.get('controlledby') || '');
+        if (!controlled) return false;
+        return _.contains(controlled.split(','), 'all') || _.contains(controlled.split(','), playerid);
+    }
+
+    function findAttr(characterId, name) {
+        return findObjs({ type: 'attribute', characterid: characterId, name: name }, { caseInsensitive: true })[0] || null;
+    }
+
+    function getAttr(characterId, name, defaultValue) {
+        var attr = findAttr(characterId, name);
+        if (!attr) return defaultValue;
+        var cur = attr.get('current');
+        return cur === '' || cur === undefined || cur === null ? defaultValue : cur;
+    }
+
+    function setAttr(characterId, name, value) {
+        var attr = findAttr(characterId, name);
+        if (attr) attr.set('current', value);
+        else createObj('attribute', { characterid: characterId, name: name, current: value });
+    }
+
+    function getCoinQty(characterId, coin) {
+        return toNumber(getAttr(characterId, CONFIG.coinAttrs[coin], 0), 0);
+    }
+
+    function setCoinQty(characterId, coin, qty) {
+        setAttr(characterId, CONFIG.coinAttrs[coin], Math.max(0, Math.floor(qty)));
+    }
+
+    function addCoinQty(characterId, coin, qty) {
+        setCoinQty(characterId, coin, getCoinQty(characterId, coin) + Math.floor(qty));
+    }
+
+    function removeCoinQty(characterId, coin, qty) {
+        qty = Math.floor(qty);
+        var have = getCoinQty(characterId, coin);
+        if (qty < 0 || have < qty) return false;
+        setCoinQty(characterId, coin, have - qty);
+        return true;
+    }
+
+    function coinValueCp(coin) {
+        return CONFIG.coinValuesCp[String(coin || '').toLowerCase()] || 0;
+    }
+
+    function cpFromCoins(coin, amount) {
+        return Math.round(coinValueCp(coin) * toNumber(amount, 0));
+    }
+
+    function coinLabel(coin, plural) {
+        var key = String(coin || '').toLowerCase();
+        var map = {
+            pp: plural ? 'Platinum Pieces' : 'Platinum Piece',
+            gp: plural ? 'Gold Pieces' : 'Gold Piece',
+            ep: plural ? 'Electrum Pieces' : 'Electrum Piece',
+            sp: plural ? 'Silver Pieces' : 'Silver Piece',
+            cp: plural ? 'Copper Pieces' : 'Copper Piece'
+        };
+        return map[key] || key;
+    }
+
+    function coinQueryOptions(coins) {
+        return _.map(coins, function (coin) {
+            return coinLabel(coin, true) + ',' + coin;
+        }).join('|');
+    }
+
+    function formatCoinAmount(coin, amount) {
+        amount = Math.floor(toNumber(amount, 0));
+        return amount + ' ' + coinLabel(coin, amount !== 1);
+    }
+
+    function fromCp(totalCp) {
+        totalCp = Math.max(0, Math.round(totalCp));
+        var ppValue = coinValueCp('pp');
+        var gpValue = coinValueCp('gp');
+        var epValue = coinValueCp('ep');
+        var spValue = coinValueCp('sp');
+        var pp = Math.floor(totalCp / ppValue);
+        totalCp -= pp * ppValue;
+        var gp = Math.floor(totalCp / gpValue);
+        totalCp -= gp * gpValue;
+        var ep = Math.floor(totalCp / epValue);
+        totalCp -= ep * epValue;
+        var sp = Math.floor(totalCp / spValue);
+        totalCp -= sp * spValue;
+        return { pp: pp, gp: gp, ep: ep, sp: sp, cp: totalCp };
+    }
+
+    function formatCp(totalCp, includeRare) {
+        totalCp = Math.max(0, Math.round(toNumber(totalCp, 0)));
+        var c = fromCp(totalCp);
+        var parts = [];
+        if (includeRare) {
+            if (c.pp) parts.push(c.pp + ' pp');
+            if (c.gp) parts.push(c.gp + ' gp');
+            if (c.ep) parts.push(c.ep + ' ep');
+            if (c.sp) parts.push(c.sp + ' sp');
+            if (c.cp || !parts.length) parts.push(c.cp + ' cp');
+        } else {
+            var gpValue = coinValueCp('gp');
+            var spValue = coinValueCp('sp');
+            var gpEq = Math.floor(totalCp / gpValue);
+            var rem = totalCp - gpEq * gpValue;
+            var spEq = Math.floor(rem / spValue);
+            rem -= spEq * spValue;
+            if (gpEq) parts.push(gpEq + ' gp');
+            if (spEq) parts.push(spEq + ' sp');
+            if (rem || !parts.length) parts.push(rem + ' cp');
+        }
+        return parts.join(', ');
+    }
+
+    function totalOnHandCp(characterId) {
+        return getCoinQty(characterId, 'pp') * coinValueCp('pp') + getCoinQty(characterId, 'gp') * coinValueCp('gp') + getCoinQty(characterId, 'ep') * coinValueCp('ep') +
+            getCoinQty(characterId, 'sp') * coinValueCp('sp') + getCoinQty(characterId, 'cp') * coinValueCp('cp');
+    }
+
+    function getCoinBundleFromSheet(characterId) {
+        return {
+            pp: getCoinQty(characterId, 'pp'),
+            gp: getCoinQty(characterId, 'gp'),
+            ep: getCoinQty(characterId, 'ep'),
+            sp: getCoinQty(characterId, 'sp'),
+            cp: getCoinQty(characterId, 'cp')
+        };
+    }
+
+    function setCoinBundle(characterId, bundle) {
+        _.each(['pp', 'gp', 'ep', 'sp', 'cp'], function (coin) {
+            setCoinQty(characterId, coin, toNumber(bundle[coin], 0));
+        });
+    }
+
+    function formatSheetCoinHoldings(characterId) {
+        var bundle = getCoinBundleFromSheet(characterId);
+        var parts = [];
+        _.each(['pp', 'gp', 'ep', 'sp', 'cp'], function (coin) {
+            if (CONFIG.displayAllCoinTypes || bundle[coin] > 0) parts.push(bundle[coin] + ' ' + coin);
+        });
+        return parts.length ? parts.join(', ') : '0 pp, 0 gp, 0 ep, 0 sp, 0 cp';
+    }
+
+    function nextLowerCoin(coin) {
+        var map = {
+            pp: 'gp',
+            gp: 'ep',
+            ep: 'sp',
+            sp: 'cp'
+        };
+        return map[String(coin || '').toLowerCase()] || null;
+    }
+
+    function breakOneCoin(bundle, coin) {
+        var lower = nextLowerCoin(coin);
+        if (!lower || toNumber(bundle[coin], 0) < 1) return false;
+        bundle[coin] -= 1;
+        bundle[lower] += Math.round(coinValueCp(coin) / coinValueCp(lower));
+        return true;
+    }
+
+    function parsePaymentBundle(args) {
+        var bundle = {
+            pp: Math.max(0, Math.floor(toNumber(args.pp, 0))),
+            gp: Math.max(0, Math.floor(toNumber(args.gp, 0))),
+            ep: Math.max(0, Math.floor(toNumber(args.ep, 0))),
+            sp: Math.max(0, Math.floor(toNumber(args.sp, 0))),
+            cp: Math.max(0, Math.floor(toNumber(args.cp, 0)))
+        };
+        bundle.totalCp = cpFromCoins('pp', bundle.pp) + cpFromCoins('gp', bundle.gp) + cpFromCoins('ep', bundle.ep) + cpFromCoins('sp', bundle.sp) + cpFromCoins('cp', bundle.cp);
+        bundle.hasAny = bundle.totalCp > 0;
+        return bundle;
+    }
+
+    function formatPaymentBundle(bundle) {
+        var parts = [];
+        _.each(['pp', 'gp', 'ep', 'sp', 'cp'], function (coin) {
+            if (bundle[coin] > 0) parts.push(formatCoinAmount(coin, bundle[coin]));
+        });
+        return parts.length ? parts.join(', ') : 'No coins entered';
+    }
+
+    function canRemoveCoinBundle(characterId, bundle) {
+        return _.every(['pp', 'gp', 'ep', 'sp', 'cp'], function (coin) {
+            return getCoinQty(characterId, coin) >= toNumber(bundle[coin], 0);
+        });
+    }
+
+    function removeCoinBundle(characterId, bundle) {
+        if (!canRemoveCoinBundle(characterId, bundle)) return false;
+        _.each(['pp', 'gp', 'ep', 'sp', 'cp'], function (coin) {
+            if (bundle[coin] > 0) removeCoinQty(characterId, coin, bundle[coin]);
+        });
+        return true;
+    }
+
+    function spendTotalCpFlexible(characterId, payCp) {
+        payCp = Math.max(0, Math.round(toNumber(payCp, 0)));
+        if (totalOnHandCp(characterId) < payCp) return false;
+
+        if (!CONFIG.preserveSheetCoins) {
+            var remaining = totalOnHandCp(characterId) - payCp;
+            setCoinBundle(characterId, fromCp(remaining));
+            return true;
+        }
+
+        var wallet = getCoinBundleFromSheet(characterId);
+        var coinsAscending = ['cp', 'sp', 'ep', 'gp', 'pp'];
+
+        while (payCp > 0) {
+            var spent = false;
+
+            _.each(coinsAscending, function (coin) {
+                if (!spent && wallet[coin] > 0 && coinValueCp(coin) <= payCp) {
+                    wallet[coin] -= 1;
+                    payCp -= coinValueCp(coin);
+                    spent = true;
+                }
+            });
+
+            if (spent) continue;
+
+            var largerCoin = null;
+            _.each(coinsAscending, function (coin) {
+                if (!largerCoin && wallet[coin] > 0 && coinValueCp(coin) > payCp) {
+                    largerCoin = coin;
+                }
+            });
+
+            if (!largerCoin || !breakOneCoin(wallet, largerCoin)) return false;
+        }
+
+        setCoinBundle(characterId, wallet);
+        return true;
+    }
+
+    function isAffirmative(val) {
+        var t = String(val === undefined || val === null ? '' : val).trim().toLowerCase();
+        return t === '1' || t === 'yes' || t === 'y' || t === 'true';
+    }
+
+    function resolveActorCharacter(msg, args, requireSelected) {
+        var ch = null;
+        if (args.pc && playerIsGM(msg.playerid)) {
+            ch = getObjById('character', args.pc);
+        }
+        if (!ch) {
+            ch = getSelectedCharacter(msg);
+        }
+        if (!ch && requireSelected) {
+            send(box('Money Changer', withMenuButton('<div>Select the token whose name is on the account, then try again.</div>', null)));
+            return null;
+        }
+        if (ch && !canControl(msg.playerid, ch) && !playerIsGM(msg.playerid)) {
+            send(box('Money Changer', withMenuButton('<div>You do not control that character.</div>', null)));
+            return null;
+        }
+        return ch;
+    }
+
+    function normalizeSize(size) {
+        size = String(size || '').toLowerCase().replace(/\s+/g, '');
+        var map = {
+            hamlet: 'hamlet',
+            village: 'village',
+            smalltown: 'smalltown',
+            town: 'smalltown',
+            largetown: 'largetown',
+            city: 'city'
+        };
+        return map[size] || '';
+    }
+
+    function sizeLabel(size) {
+        var map = {
+            hamlet: 'Hamlet',
+            village: 'Village',
+            smalltown: 'Small Town',
+            largetown: 'Large Town',
+            city: 'City'
+        };
+        return map[size] || size;
+    }
+
+    function weightedGreedPct() {
+        var r = Math.random();
+        var g;
+        if (r < 0.60) g = 2 + Math.random() * 2;
+        else if (r < 0.85) g = 0.5 + Math.random() * 2.5;
+        else g = 4 + Math.random() * 6;
+        return round2(clamp(g, 0.5, 10));
+    }
+
+    function nextChangerId() {
+        var id = 'C' + state[STATE].nextChangerId;
+        state[STATE].nextChangerId += 1;
+        return id;
+    }
+
+    function nextQuoteId() {
+        var id = 'Q' + state[STATE].nextQuoteId;
+        state[STATE].nextQuoteId += 1;
+        return id;
+    }
+
+    function getAllChangers() {
+        return _.sortBy(_.values(state[STATE].changers), function (c) { return String(c.name || '').toLowerCase(); });
+    }
+
+    function getChanger(changerId) {
+        return state[STATE].changers[changerId] || null;
+    }
+
+    function createChanger(name, size, reserveGp) {
+        var id = nextChangerId();
+        var changer = {
+            id: id,
+            name: name || (randomName() + ' Moneychanger'),
+            size: size,
+            greedPct: weightedGreedPct(),
+            reserveCp: Math.round(toNumber(reserveGp, CONFIG.defaultReserveGpBySize[size] || 1000) * 100),
+            createdDay: state[STATE].currentDay
+        };
+        state[STATE].changers[id] = changer;
+        state[STATE].accounts[id] = state[STATE].accounts[id] || {};
+        return changer;
+    }
+
+    function removeChanger(changerId) {
+        delete state[STATE].changers[changerId];
+        delete state[STATE].accounts[changerId];
+        _.each(_.keys(state[STATE].quotes), function (qid) {
+            var q = state[STATE].quotes[qid];
+            if (q && q.changerId === changerId) delete state[STATE].quotes[qid];
+        });
+    }
+
+    function getAccount(changerId, charId, createIfMissing) {
+        state[STATE].accounts[changerId] = state[STATE].accounts[changerId] || {};
+        var acct = state[STATE].accounts[changerId][charId] || null;
+        if (!acct && createIfMissing) {
+            acct = {
+                changerId: changerId,
+                charId: charId,
+                balanceCp: 0,
+                creditScore: 0,
+                firstSeenDay: state[STATE].currentDay,
+                lastBusinessDay: state[STATE].currentDay,
+                depositLifetimeCp: 0,
+                lastMaintenanceDay: state[STATE].currentDay,
+                totalBorrowedCp: 0,
+                totalRepaidCp: 0,
+                successfulLoans: 0,
+                lateLoans: 0,
+                defaultedLoans: 0,
+                loans: {},
+                nextLoanId: 1,
+                storage: {},
+                storageFeesDueCp: 0,
+                storageLastChargedDay: state[STATE].currentDay,
+                nextStorageId: 1,
+                transactions: []
+            };
+            state[STATE].accounts[changerId][charId] = acct;
+        }
+        if (acct) initAccountCollections(acct);
+        return acct;
+    }
+
+    function normalizeStorageLedger(account) {
+        if (!account.storage) account.storage = {};
+        if (typeof account.storageFeesDueCp === 'undefined') account.storageFeesDueCp = 0;
+        if (typeof account.storageLastChargedDay === 'undefined') account.storageLastChargedDay = state[STATE].currentDay;
+        _.each(_.values(account.storage), function (item) {
+            if (!item) return;
+            if (typeof item.declaredValueCp === 'undefined') {
+                if (typeof item.valueCp !== 'undefined') item.declaredValueCp = Math.max(0, Math.round(toNumber(item.valueCp, 0)));
+                else if (typeof item.valueGp !== 'undefined') item.declaredValueCp = Math.max(0, Math.round(toNumber(item.valueGp, 0) * 100));
+                else item.declaredValueCp = 0;
+            }
+            if (item.active && item.feesDueCp) {
+                account.storageFeesDueCp += toNumber(item.feesDueCp, 0);
+                item.feesDueCp = 0;
+            }
+        });
+    }
+
+    function relationshipDays(account) {
+        return Math.max(0, state[STATE].currentDay - toNumber(account.firstSeenDay, state[STATE].currentDay));
+    }
+
+    function relationshipMonths(account) {
+        return Math.floor(relationshipDays(account) / 30);
+    }
+
+    function relationshipBonus(account) {
+        return clamp(Math.floor(relationshipMonths(account) / 3), 0, 15);
+    }
+
+    function balanceTrustBonus(account) {
+        return clamp(Math.floor((account.balanceCp || 0) / 10000), 0, 20);
+    }
+
+    function repaymentBonus(account) {
+        return clamp(toNumber(account.successfulLoans, 0) * 5, 0, 15);
+    }
+
+    function penaltyScore(account) {
+        return clamp(toNumber(account.defaultedLoans, 0) * 20 + toNumber(account.lateLoans, 0) * 5, 0, 40);
+    }
+
+    function effectiveCredit(account) {
+        return clamp(
+            toNumber(account.creditScore, 0) + relationshipBonus(account) + balanceTrustBonus(account) + repaymentBonus(account) - penaltyScore(account),
+            0,
+            100
+        );
+    }
+
+    function adjustCredit(account, delta) {
+        account.creditScore = clamp(toNumber(account.creditScore, 0) + Math.round(delta), 0, 100);
+    }
+
+    function depositCreditBonus(depositCp) {
+        var gp = depositCp / 100;
+        if (gp >= 1000) return 8;
+        if (gp >= 500) return 6;
+        if (gp >= 250) return 5;
+        if (gp >= 100) return 4;
+        if (gp >= 50) return 3;
+        if (gp >= 20) return 2;
+        if (gp >= 5) return 1;
+        return 0;
+    }
+
+    function openLoans(account) {
+        return _.filter(_.values(account.loans || {}), function (l) {
+            return l.status === 'active' || l.status === 'late' || l.status === 'defaulted';
+        });
+    }
+
+    function closedLoans(account) {
+        return _.filter(_.values(account.loans || {}), function (l) { return l.status === 'paid'; });
+    }
+
+    function activeStorage(account) {
+        normalizeStorageLedger(account);
+        return _.filter(_.values(account.storage || {}), function (s) { return !!s.active; });
+    }
+
+    function getReserveHeldCp(changerId) {
+        var total = 0;
+        _.each(_.values(state[STATE].accounts[changerId] || {}), function (acct) {
+            total += toNumber(acct.balanceCp, 0);
+        });
+        return total;
+    }
+
+    function exchangeFeePct(changer, account, reaction) {
+        var base = toNumber(changer.greedPct, 3);
+        var loyalty = Math.floor(relationshipMonths(account) / 6) * 0.25;
+        var depositSoftener = Math.min(1.0, (account.balanceCp || 0) / 50000);
+        var fee = base - (toNumber(reaction, 0) * 0.25) - loyalty - depositSoftener;
+        return round2(clamp(fee, 0.5, 10));
+    }
+
+    function computeLoanCapGp(changer, account) {
+        var baseCap = CONFIG.loanCapGpBySize[changer.size] || 500;
+        var eff = effectiveCredit(account);
+        var scoreCap = 50 + ((baseCap - 50) * (eff / 100));
+        var rounded = Math.max(50, Math.floor(scoreCap / 10) * 10);
+        var reserveCap = Math.floor(toNumber(changer.reserveCp, 0) / 100);
+        return Math.max(0, Math.min(rounded, reserveCap));
+    }
+
+    function sizeRiskAdj(size) {
+        var map = { hamlet: 1.0, village: 0.5, smalltown: 0, largetown: -0.5, city: -1.0 };
+        return map[size] || 0;
+    }
+
+    function computeLoanFeePct(changer, account, reaction) {
+        var eff = effectiveCredit(account);
+        var low, high;
+        if (eff >= 75) {
+            low = 2;
+            high = 4;
+        } else if (eff >= 40) {
+            low = 5;
+            high = 8;
+        } else {
+            low = 9;
+            high = 15;
+        }
+        var greedFactor = (toNumber(changer.greedPct, 3) - 0.5) / 9.5;
+        var raw = low + ((high - low) * clamp(greedFactor, 0, 1));
+        raw += sizeRiskAdj(changer.size);
+        raw -= Math.min(2, Math.max(-2, toNumber(reaction, 0) * 0.2));
+        return round2(clamp(raw, low, high));
+    }
+
+    function quoteExchange(changer, character, account, amount, fromCoin, toCoin) {
+        var reaction = toNumber(getAttr(character.id, CONFIG.reactionAttr, 0), 0);
+        var inputUnits = Math.floor(toNumber(amount, 0));
+        if (inputUnits <= 0) return { ok: false, error: 'Enter a positive amount.' };
+        if (!coinValueCp(fromCoin) || !coinValueCp(toCoin)) return { ok: false, error: 'Unknown coin type.' };
+        if (fromCoin === toCoin) return { ok: false, error: 'Choose different source and target coins.' };
+        if (!_.contains(allowedExchangeTargetCoins(), toCoin)) return { ok: false, error: 'That payout coin is not allowed by this script configuration.' };
+        if (getCoinQty(character.id, fromCoin) < inputUnits) return { ok: false, error: 'That character does not have enough ' + esc(fromCoin) + '.' };
+
+        var grossCp = cpFromCoins(fromCoin, inputUnits);
+        var feePct = exchangeFeePct(changer, account, reaction);
+        var feeCp = Math.max(1, Math.round(grossCp * (feePct / 100)));
+        var netCp = Math.max(0, grossCp - feeCp);
+        var outUnitValue = coinValueCp(toCoin);
+        var outputUnits = Math.floor(netCp / outUnitValue);
+        var payoutCp = outputUnits * outUnitValue;
+        var dustCp = netCp - payoutCp;
+        if (outputUnits <= 0) return { ok: false, error: 'After fees, the exchange does not yield even one ' + toCoin + '.' };
+
+        var quoteId = nextQuoteId();
+        state[STATE].quotes[quoteId] = {
+            id: quoteId,
+            type: 'exchange',
+            changerId: changer.id,
+            charId: character.id,
+            createdDay: state[STATE].currentDay,
+            amount: inputUnits,
+            fromCoin: fromCoin,
+            toCoin: toCoin,
+            grossCp: grossCp,
+            feePct: feePct,
+            feeCp: feeCp,
+            netCp: netCp,
+            payoutUnits: outputUnits,
+            payoutCp: payoutCp,
+            dustCp: dustCp
+        };
+        return { ok: true, quoteId: quoteId, feePct: feePct, feeCp: feeCp, payoutUnits: outputUnits, payoutCp: payoutCp, dustCp: dustCp, reaction: reaction };
+    }
+
+    function buildExchangeQuoteHtml(changer, character, account, q) {
+        return box('Exchange Quote: ' + changer.name,
+            line('Account', esc(character.get('name'))) +
+            line('Presented', esc(formatCoinAmount(q.fromCoin, q.amount))) +
+            line('Payout', esc(formatCoinAmount(q.toCoin, q.payoutUnits))) +
+            line('Fee', q.feePct + '% (' + formatCp(q.feeCp) + ')') +
+            line('Remainder lost to rounding', formatCp(q.dustCp)) +
+            line('Reaction Bonus Applied', String(toNumber(getAttr(character.id, CONFIG.reactionAttr, 0), 0))) +
+            '<div style="margin-top:8px;color:' + CONFIG.colors.subtext + ';">' + esc(randomHaggleLine(q.feePct <= changer.greedPct)) + '</div>' +
+            '<div style="margin-top:8px;">' +
+                btn('Accept Exchange', '!changer-accept-quote --quote|' + q.id, CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 130) +
+                menuBtn(changer.id, 'Return to Menu', 125) +
+            '</div>'
+        );
+    }
+
+    function buildLoanQuote(changer, character, account, amountGp, termDays) {
+        var amountCp = Math.round(toNumber(amountGp, 0) * 100);
+        termDays = Math.max(1, Math.floor(toNumber(termDays, CONFIG.defaultLoanTermDays)));
+        if (amountCp <= 0) return { ok: false, error: 'Enter a positive loan amount.' };
+        if (openLoans(account).length > 0) return { ok: false, error: 'Only one open loan per account is allowed at a time.' };
+        if (account.defaultedLoans > 0) return { ok: false, error: 'This account has a default on record. GM override is needed.' };
+
+        var maxGp = computeLoanCapGp(changer, account);
+        if (amountGp > maxGp) return { ok: false, error: 'Maximum available for this account is ' + maxGp + ' gp.' };
+        if (amountCp > changer.reserveCp) return { ok: false, error: 'This changer does not have that much reserve on hand.' };
+
+        var reaction = toNumber(getAttr(character.id, CONFIG.reactionAttr, 0), 0);
+        var feePct = computeLoanFeePct(changer, account, reaction);
+        var feeCp = Math.max(1, Math.round(amountCp * (feePct / 100)));
+        var owedCp = amountCp + feeCp;
+        var quoteId = nextQuoteId();
+        state[STATE].quotes[quoteId] = {
+            id: quoteId,
+            type: 'loan',
+            changerId: changer.id,
+            charId: character.id,
+            createdDay: state[STATE].currentDay,
+            amountCp: amountCp,
+            feePct: feePct,
+            feeCp: feeCp,
+            owedCp: owedCp,
+            termDays: termDays,
+            reaction: reaction
+        };
+        return { ok: true, quoteId: quoteId, amountCp: amountCp, feePct: feePct, feeCp: feeCp, owedCp: owedCp, termDays: termDays, reaction: reaction, maxGp: maxGp };
+    }
+
+    function buildLoanQuoteHtml(changer, character, account, q) {
+        return box('Loan Quote: ' + changer.name,
+            line('Account', esc(character.get('name'))) +
+            line('Requested', formatCp(q.amountCp)) +
+            line('Origination Fee', q.feePct + '% (' + formatCp(q.feeCp) + ')') +
+            line('Cash Received', formatCp(q.amountCp)) +
+            line('Total Owed', formatCp(q.owedCp)) +
+            line('Term', q.termDays + ' days') +
+            line('Effective Credit', String(effectiveCredit(account))) +
+            '<div style="margin-top:8px;color:' + CONFIG.colors.subtext + ';">Loan fee is added to the debt, not deducted from the cash handed over.</div>' +
+            '<div style="margin-top:8px;">' +
+                btn('Accept Loan', '!changer-accept-quote --quote|' + q.id, CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 130) +
+                menuBtn(changer.id, 'Return to Menu', 125) +
+            '</div>'
+        );
+    }
+
+    function accountSummaryHtml(changer, character, account) {
+        account = account || getAccount(changer.id, character.id, true);
+        var loans = openLoans(account);
+        var storage = activeStorage(account);
+        var body = '';
+        body += line('Account Name', esc(character.get('name')));
+        body += line('Deposit Balance', formatCp(account.balanceCp));
+        body += line('Credit Score', String(account.creditScore));
+        body += line('Effective Credit', String(effectiveCredit(account)));
+        body += line('Known Here', relationshipMonths(account) + ' month(s)');
+        body += line('Open Loans', String(loans.length));
+        body += line('Stored Items', String(storage.length));
+        body += line('Stored Value', formatCp(_.reduce(storage, function (m, s) { return m + toNumber(s.declaredValueCp, 0); }, 0), true));
+        body += line('Storage Fees Due', formatCp(toNumber(account.storageFeesDueCp, 0)));
+        body += line('On-Hand Coin', formatSheetCoinHoldings(character.id));
+        return body;
+    }
+
+    function activeLoanHtml(changer, account) {
+        var loans = _.sortBy(openLoans(account), function (l) { return l.issuedDay; });
+        if (!loans.length) return '<div style="color:' + CONFIG.colors.subtext + ';">No open loans.</div>';
+        var html = '';
+        _.each(loans, function (loan) {
+            html += '<div style="margin:6px 0 8px 0;padding:6px;border:1px solid #333;">' +
+                line('Loan ' + loan.id, 'Status: ' + esc(loan.status)) +
+                line('Principal', formatCp(loan.principalCp)) +
+                line('Remaining', formatCp(loan.remainingCp)) +
+                line('Due Day', String(loan.dueDay)) +
+                line('Fee', loan.feePct + '%') +
+                btn('Repay Typed Coins', '!changer-repay --changer|' + changer.id + ' --loan|' + loan.id +
+                    ' --pp|?{Platinum Pieces to pay|0} --gp|?{Gold Pieces to pay|0} --ep|?{Electrum Pieces to pay|0} --sp|?{Silver Pieces to pay|0} --cp|?{Copper Pieces to pay|0}',
+                    CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 130) +
+                btn('Auto Pay Balance', '!changer-repay --changer|' + changer.id + ' --loan|' + loan.id + ' --payoff|yes', CONFIG.colors.reportBg, CONFIG.colors.reportBorder, 120);
+            html += '</div>';
+        });
+        return html;
+    }
+
+    function activeStorageHtml(changer, account) {
+        var items = _.sortBy(activeStorage(account), function (s) { return s.id; });
+        if (!items.length) return '<div style="color:' + CONFIG.colors.subtext + ';">No stored items.</div>';
+        var html = '';
+        html += '<div style="margin:6px 0 8px 0;padding:6px;border:1px solid #333;">' +
+            line('Storage Plan', 'All stored items under one account fee') +
+            line('Fees Due', formatCp(toNumber(account.storageFeesDueCp, 0))) +
+            line('Monthly Fee', CONFIG.storageFeeGp + ' gp per 30 days for all stored items') +
+            btn('Pay Fee', '!changer-storage-pay --changer|' + changer.id + ' --amt|?{Pay how many pieces?|5} --coin|?{Coin Presented|' + coinQueryOptions(['gp', 'sp', 'cp', 'ep', 'pp']) + '}', CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 90) +
+        '</div>';
+        _.each(items, function (s) {
+            html += '<div style="margin:6px 0 8px 0;padding:6px;border:1px solid #333;">' +
+                line('Storage ' + s.id, esc(s.label)) +
+                line('Declared Value', formatCp(toNumber(s.declaredValueCp, 0), true)) +
+                btn('Pickup', '!changer-storage-pickup --changer|' + changer.id + ' --storage|' + s.id, CONFIG.colors.reportBg, CONFIG.colors.reportBorder, 90) +
+            '</div>';
+        });
+        return html;
+    }
+
+    var changerButtons = function (changer, character) {
+        var html = '';
+        html += btn('Deposit', '!changer-deposit --changer|' + changer.id + ' --amt|?{Amount|10} --coin|?{Coin Presented|' + coinQueryOptions(['gp', 'sp', 'cp', 'ep', 'pp']) + '}', CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 95);
+        html += btn('Withdraw', '!changer-withdraw --changer|' + changer.id + ' --amt|?{Amount|10} --coin|?{Payout Coin|' + coinQueryOptions(allowedWithdrawalCoins()) + '}', CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 95);
+        html += btn('Exchange Coins', '!changer-exchange-quote --changer|' + changer.id + ' --amt|?{Amount|10} --from|?{Presented Coin|' + coinQueryOptions(['gp', 'sp', 'cp', 'ep', 'pp']) + '} --to|?{Target Coin|' + coinQueryOptions(allowedExchangeTargetCoins()) + '}', CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 110);
+        html += btn('Loan', '!changer-loan-quote --changer|' + changer.id + ' --amt|?{Loan amount in gp|50} --term|?{Term in days|' + CONFIG.defaultLoanTermDays + '}', CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 95);
+        html += btn('Safety Deposit Box', '!changer-storage-add --changer|' + changer.id + ' --item|?{Item description|Locked chest} --valuegp|?{Declared value in gp|0}', CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 150);
+        html += btn('Report', '!changer-report --changer|' + changer.id, CONFIG.colors.reportBg, CONFIG.colors.reportBorder, 95);
+        html += rulesBtn(changer.id, 'Money Exchange Rules', 150);
+        return html;
+    };
+
+    function gmButtons(changer) {
+        var html = '';
+        html += btn('Advance Time', '!changer-apply-days --changer|' + changer.id + ' --days|?{Days passed|30}', CONFIG.colors.warnBg, CONFIG.colors.warnBorder, 100);
+        html += btn('Set Reserve', '!changer-set-reserve --changer|' + changer.id + ' --amt|?{Reserve in gp|' + Math.floor(changer.reserveCp / 100) + '}', CONFIG.colors.warnBg, CONFIG.colors.warnBorder, 100);
+        html += btn('Reroll Greed', '!changer-reroll-greed --changer|' + changer.id, CONFIG.colors.warnBg, CONFIG.colors.warnBorder, 100);
+        html += btn('Adjust Credit', '!changer-adjust-credit --changer|' + changer.id + ' --amt|?{Adjust by +/-|10}', CONFIG.colors.warnBg, CONFIG.colors.warnBorder, 100);
+        html += btn('Forgive Loan', '!changer-forgive-loan --changer|' + changer.id, CONFIG.colors.warnBg, CONFIG.colors.warnBorder, 100);
+        html += btnDanger('Remove', '!changer-remove --changer|' + changer.id + ' --confirm|yes', 100);
+        return html;
+    }
+
+    function menuBody(msg, changer, character) {
+        var acct = character ? getAccount(changer.id, character.id, true) : null;
+        var body = '';
+        body += line('Settlement', sizeLabel(changer.size));
+        if (playerIsGM(msg.playerid)) body += line('Greed', changer.greedPct + '%');
+        body += line('Loan Reserve', formatCp(changer.reserveCp));
+        body += line('Funds Held', formatCp(getReserveHeldCp(changer.id)));
+        if (character) {
+            body += sectionHeader('Account');
+            body += accountSummaryHtml(changer, character, acct);
+            body += '<div style="margin-top:8px;">' + changerButtons(changer, character) + '</div>';
+            body += sectionHeader('Open Loans');
+            body += activeLoanHtml(changer, acct);
+            body += sectionHeader('Stored Items');
+            body += activeStorageHtml(changer, acct);
+            if (playerIsGM(msg.playerid)) {
+                body += sectionHeader('Recent Transactions');
+                body += transactionHistoryHtml(acct);
+            }
+        } else {
+            body += '<div style="margin-top:8px;color:' + CONFIG.colors.subtext + ';">Select a token to use banking services under that character name.</div>';
+        }
+        if (playerIsGM(msg.playerid)) {
+            body += sectionHeader('GM');
+            body += gmButtons(changer);
+        }
+        body += '<div style="margin-top:8px;">' + btn('Back to Changers', '!changer-menu', CONFIG.colors.reportBg, CONFIG.colors.reportBorder, 120) + '</div>';
+        return body;
+    }
+
+    function allChangersMenu(msg, character) {
+        var list = getAllChangers();
+        var body = '';
+        if (!list.length) {
+            body += '<div>No money changers exist yet.</div>';
+            if (playerIsGM(msg.playerid)) {
+                body += '<div style="margin-top:8px;">' +
+                    btn('Add Changer', '!changer-add --name|?{Changer name|' + randomName() + ' Moneychanger} --size|?{Settlement size|hamlet|village|smalltown|largetown|city} --amt|?{Reserve in gp|1000}', CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 120) +
+                '</div>';
+            }
+            body += '<div style="margin-top:8px;">' + rulesBtn(null, 'Money Exchange Rules', 150) + '</div>';
+            return box('Money Changer', body);
+        }
+        _.each(list, function (changer) {
+            body += '<div style="margin:6px 0;padding:6px;border:1px solid #333;">' +
+                '<div><b>' + esc(changer.name) + '</b> (' + esc(sizeLabel(changer.size)) + ')</div>' +
+                '<div style="margin-top:4px;">' +
+                    btn('Open', '!changer-menu --changer|' + changer.id, CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 90) +
+                    (playerIsGM(msg.playerid) ? btn('GM Report', '!changer-report --changer|' + changer.id, CONFIG.colors.reportBg, CONFIG.colors.reportBorder, 90) : '') +
+                '</div>' +
+            '</div>';
+        });
+        body += '<div style="margin-top:8px;">' + rulesBtn(null, 'Money Exchange Rules', 150) + '</div>';
+        if (character) {
+            body += sectionHeader('Using Account Name');
+            body += '<div>' + esc(character.get('name')) + '</div>';
+        } else {
+            body += '<div style="margin-top:8px;color:' + CONFIG.colors.subtext + ';">Select a token before using deposit, withdrawal, exchange, or loans.</div>';
+        }
+        if (playerIsGM(msg.playerid)) {
+            body += sectionHeader('GM');
+            body += btn('Advance Time', '!changer-apply-days --days|?{Days passed|30}', CONFIG.colors.warnBg, CONFIG.colors.warnBorder, 120);
+            body += btn('Add Changer', '!changer-add --name|?{Changer name|' + randomName() + ' Moneychanger} --size|?{Settlement size|hamlet|village|smalltown|largetown|city} --amt|?{Reserve in gp|1000}', CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 120);
+            body += btnDanger('Reset All', '!changer-reset --confirm|yes', 120);
+        }
+        return box('Money Changers', body);
+    }
+
+
+    function rulesHtml(changer) {
+        var changerPart = changer ? (line('Changer', esc(changer.name)) + line('Settlement', sizeLabel(changer.size)) + line('Greed', changer.greedPct + '%')) : '<div style="color:' + CONFIG.colors.subtext + ';">These are the current script rules. Open a specific changer to compare them to a named shop.</div>';
+        var body = '';
+        body += changerPart;
+        body += sectionHeader('Coin Values');
+        body += line('Copper', '1 cp = 1 cp = 1/100 gp');
+        body += line('Silver', '1 sp = 10 cp = 1/10 gp');
+        body += line('Electrum', '1 ep = 50 cp = 1/2 gp');
+        body += line('Gold', '1 gp = 100 cp');
+        body += line('Platinum', '1 pp = 1000 cp = 10 gp');
+        body += sectionHeader('On-Hand Coin Display');
+        body += '<div>On-hand coin shows the sheet values, not a repacked total. When <b>preserveSheetCoins</b> is true, the script keeps the exact mix already on the sheet unless a player deliberately exchanges coins or uses Auto Pay Balance.</div>';
+        body += '<div style="margin-top:4px;">When <b>displayAllCoinTypes</b> is true, the display shows pp, gp, ep, sp, and cp even when some are zero.</div>';
+        body += sectionHeader('Deposit Rules');
+        body += '<div>Deposit removes the exact entered coins from the sheet and adds their full cp value to the account balance. Deposit value can increase credit score based on the size of the deposit.</div>';
+        body += line('Deposit Credit Bonus', '5 gp +1, 20 gp +2, 50 gp +3, 100 gp +4, 250 gp +5, 500 gp +6, 1000 gp +8');
+        body += sectionHeader('Withdrawal Rules');
+        body += '<div>Withdrawals come out of account balance at full value with no fee. The payout coin must be listed in <b>allowedWithdrawalCoins</b>. The default config allows pp, gp, ep, sp, and cp.</div>';
+        body += sectionHeader('Exchange Rules');
+        body += '<div>Exchange quotes require a positive amount, a valid source coin, a valid target coin, and different coin types. The character must actually have the presented coins on the sheet. The target coin must be listed in <b>allowedExchangeTargetCoins</b>. The default config allows pp, gp, ep, sp, and cp.</div>';
+        body += line('Fee Formula', 'Greed % - 0.25% per reaction point - 0.25% per 6 full relationship months - up to 1.0% reduction from large deposits, then clamped to 0.5%-10%');
+        body += line('Fee Minimum', 'At least 1 cp if an exchange happens');
+        body += line('Rounding', 'Net value is rounded down to whole target coins. Any leftover value below one target coin is lost to rounding.');
+        body += '<div style="margin-top:4px;">Accepting the quote removes the presented coins and adds only the quoted payout coins.</div>';
+        body += sectionHeader('Loan Rules');
+        body += '<div>Only one open loan is allowed per account. Accounts with a recorded default cannot take new loans without GM intervention. Loan cash is handed over in gp. The origination fee is added to the debt, not deducted from the cash received.</div>';
+        body += line('Loan Limit', 'Based on settlement size, current reserve, and effective credit score');
+        body += line('Loan Fee Range', 'Effective credit 75+: 2%-4%; 40-74: 5%-8%; under 40: 9%-15%, then adjusted by greed, settlement size, and reaction');
+        body += sectionHeader('Repayment Rules');
+        body += '<div>Typed repayment uses only the exact coins entered and cannot exceed the remaining balance. <b>Auto Pay Balance</b> can break larger coins as needed and spends from the sheet total to cover the exact remaining debt.</div>';
+        body += sectionHeader('Aging, Fees, and Defaults');
+        body += line('Monthly Maintenance', CONFIG.monthlyMaintenancePct + '% of current deposit balance every 30 days, minimum 1 cp when applied');
+        body += line('Storage Fee', CONFIG.storageFeeGp + ' gp every 30 days for all active storage items on an account');
+        body += line('Late Loan Fee', 'Every overdue 30-day cycle adds the greater of 10% of remaining debt or 5 gp');
+        body += line('Default Rule', 'At the third late cycle a loan becomes defaulted');
+        body += line('Credit Penalties', 'First late cycle: -10 credit and late loan record. Later cycles: -15 credit each. Defaults are also tracked on the account.');
+        body += sectionHeader('Relationship and Credit');
+        body += '<div>Effective credit is based on base credit score plus relationship, deposits, repayment history, and penalties. Long relationships, larger balances, and successful loans help. Late and defaulted loans hurt.</div>';
+        body += sectionHeader('Logs and Reports');
+        body += '<div>Each account keeps a transaction log for deposits, withdrawals, exchanges, loans, repayments, and forgiven loans. GM reports can review the account history.</div>';
+        body += '<div style="margin-top:8px;">' + menuBtn(changer ? changer.id : null, 'Return to Menu', 125) + '</div>';
+        return body;
+    }
+
+    function handleRules(msg, args) {
+        var changer = args.changer ? getChanger(args.changer) : null;
+        if (args.changer && !changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        send(box(changer ? ('Money Exchange Rules: ' + changer.name) : 'Money Exchange Rules', rulesHtml(changer)));
+    }
+
+    function handleMenu(msg, args) {
+        var character = resolveActorCharacter(msg, args, false);
+        if (!args.changer) {
+            send(allChangersMenu(msg, character));
+            return;
+        }
+        var changer = getChanger(args.changer);
+        if (!changer) {
+            send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+            return;
+        }
+        send(box(changer.name, menuBody(msg, changer, character)));
+    }
+
+    function handleAddChanger(msg, args) {
+        if (!playerIsGM(msg.playerid)) return send(box('Money Changer', withMenuButton('<div>GM only.</div>', args.changer || null)));
+        var size = normalizeSize(args.size);
+        if (!size) return send(box('Money Changer', withMenuButton('<div>Use a settlement size of hamlet, village, smalltown, largetown, or city.</div>', null)));
+        var reserveGp = Math.max(0, toNumber(args.amt || args.reserve, CONFIG.defaultReserveGpBySize[size] || 1000));
+        var changer = createChanger(args.name || (randomName() + ' Moneychanger'), size, reserveGp);
+        send(box('Money Changer Added',
+            line('Name', esc(changer.name)) +
+            line('Settlement', sizeLabel(changer.size)) +
+            line('Greed', changer.greedPct + '%') +
+            line('Reserve', formatCp(changer.reserveCp)) +
+            '<div style="margin-top:8px;">' + btn('Open', '!changer-menu --changer|' + changer.id, CONFIG.colors.primaryBg, CONFIG.colors.primaryBorder, 100) + '</div>' +
+            '<div style="margin-top:8px;">' + menuBtn(null, 'Return to Menu', 125) + '</div>'
+        ));
+    }
+
+    function handleRemoveChanger(msg, args) {
+        if (!playerIsGM(msg.playerid)) return send(box('Money Changer', withMenuButton('<div>GM only.</div>', args.changer || null)));
+        if (String(args.confirm || '').toLowerCase() !== 'yes') return send(box('Money Changer', withMenuButton('<div>Use --confirm|yes to remove a changer.</div>', args.changer || null)));
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        removeChanger(changer.id);
+        send(box('Money Changer', withMenuButton('<div>Removed ' + esc(changer.name) + '.</div>', null)));
+    }
+
+    function handleSetReserve(msg, args) {
+        if (!playerIsGM(msg.playerid)) return send(box('Money Changer', withMenuButton('<div>GM only.</div>', args.changer || null)));
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        changer.reserveCp = Math.max(0, Math.round(toNumber(args.amt, 0) * 100));
+        send(box('Reserve Updated', withMenuButton(line('Changer', esc(changer.name)) + line('New Reserve', formatCp(changer.reserveCp)), changer.id)));
+    }
+
+    function handleRerollGreed(msg, args) {
+        if (!playerIsGM(msg.playerid)) return send(box('Money Changer', withMenuButton('<div>GM only.</div>', args.changer || null)));
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        changer.greedPct = weightedGreedPct();
+        send(box('Greed Rerolled', withMenuButton(line('Changer', esc(changer.name)) + line('New Greed', changer.greedPct + '%'), changer.id)));
+    }
+
+    function handleAdjustCredit(msg, args) {
+        if (!playerIsGM(msg.playerid)) return send(box('Money Changer', withMenuButton('<div>GM only.</div>', args.changer || null)));
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var character = resolveActorCharacter(msg, args, false);
+        if (!character && args.pc) character = getObjById('character', args.pc);
+        if (!character) return send(gmChooseAccountHtml(changer, 'credit'));
+        var account = getAccount(changer.id, character.id, true);
+        adjustCredit(account, toNumber(args.amt, 0));
+        send(box('Credit Adjusted', withMenuButton(line('Changer', esc(changer.name)) + line('Account', esc(character.get('name'))) + line('Credit Score', String(account.creditScore)), changer.id)));
+    }
+
+    function handleDeposit(msg, args) {
+        var character = resolveActorCharacter(msg, args, true);
+        if (!character) return;
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var coin = String(args.coin || '').toLowerCase();
+        var amount = Math.floor(toNumber(args.amt, 0));
+        if (!coinValueCp(coin)) return send(box('Money Changer', withMenuButton('<div>Unknown coin type.</div>', changer.id)));
+        if (amount <= 0) return send(box('Money Changer', withMenuButton('<div>Enter a positive amount.</div>', changer.id)));
+        if (!removeCoinQty(character.id, coin, amount)) return send(box('Money Changer', withMenuButton('<div>That character does not have enough ' + esc(coin) + '.</div>', changer.id)));
+
+        var depositCp = cpFromCoins(coin, amount);
+        var account = getAccount(changer.id, character.id, true);
+        account.balanceCp += depositCp;
+        account.depositLifetimeCp += depositCp;
+        account.lastBusinessDay = state[STATE].currentDay;
+        adjustCredit(account, depositCreditBonus(depositCp));
+
+        logTransaction(changer, character, account, 'deposit', 'Deposited ' + formatCoinAmount(coin, amount) + '. New balance: ' + formatCp(account.balanceCp) + '.');
+        send(box('Deposit Made',
+            line('Changer', esc(changer.name)) +
+            line('Account', esc(character.get('name'))) +
+            line('Deposited', esc(formatCoinAmount(coin, amount))) +
+            line('New Balance', formatCp(account.balanceCp)) +
+            line('Credit Score', String(account.creditScore)) +
+            '<div style="margin-top:8px;">' + menuBtn(changer.id, 'Return to Menu', 125) + '</div>'
+        ));
+    }
+
+    function handleWithdraw(msg, args) {
+        var character = resolveActorCharacter(msg, args, true);
+        if (!character) return;
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var coin = String(args.coin || '').toLowerCase();
+        var amount = Math.floor(toNumber(args.amt, 0));
+        if (!_.contains(allowedWithdrawalCoins(), coin)) return send(box('Money Changer', withMenuButton('<div>That payout coin is not allowed by this script configuration.</div>', changer.id)));
+        if (amount <= 0) return send(box('Money Changer', withMenuButton('<div>Enter a positive amount.</div>', changer.id)));
+        var costCp = cpFromCoins(coin, amount);
+        var account = getAccount(changer.id, character.id, true);
+        if (account.balanceCp < costCp) return send(box('Money Changer', withMenuButton('<div>Insufficient funds on deposit.</div>', changer.id)));
+        account.balanceCp -= costCp;
+        account.lastBusinessDay = state[STATE].currentDay;
+        addCoinQty(character.id, coin, amount);
+        logTransaction(changer, character, account, 'withdrawal', 'Withdrew ' + formatCoinAmount(coin, amount) + '. Balance remaining: ' + formatCp(account.balanceCp) + '.');
+        send(box('Withdrawal Made',
+            line('Changer', esc(changer.name)) +
+            line('Account', esc(character.get('name'))) +
+            line('Withdrawn', esc(formatCoinAmount(coin, amount))) +
+            line('Balance Remaining', formatCp(account.balanceCp)) +
+            '<div style="margin-top:8px;">' + menuBtn(changer.id, 'Return to Menu', 125) + '</div>'
+        ));
+    }
+
+    function handleExchangeQuote(msg, args) {
+        var character = resolveActorCharacter(msg, args, true);
+        if (!character) return;
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var account = getAccount(changer.id, character.id, true);
+        var result = quoteExchange(changer, character, account, args.amt, String(args.from || '').toLowerCase(), String(args.to || '').toLowerCase());
+        if (!result.ok) return send(box('Money Changer', withMenuButton('<div>' + esc(result.error) + '</div>', changer.id)));
+        send(buildExchangeQuoteHtml(changer, character, account, state[STATE].quotes[result.quoteId]));
+    }
+
+    function issueLoan(changer, character, account, quote) {
+        var gpUnits = Math.floor(quote.amountCp / 100);
+        addCoinQty(character.id, 'gp', gpUnits);
+        changer.reserveCp -= quote.amountCp;
+        var loanId = 'L' + account.nextLoanId;
+        account.nextLoanId += 1;
+        account.loans[loanId] = {
+            id: loanId,
+            principalCp: quote.amountCp,
+            feePct: quote.feePct,
+            feeCp: quote.feeCp,
+            owedCp: quote.owedCp,
+            remainingCp: quote.owedCp,
+            issuedDay: state[STATE].currentDay,
+            dueDay: state[STATE].currentDay + quote.termDays,
+            termDays: quote.termDays,
+            lateCyclesApplied: 0,
+            status: 'active'
+        };
+        account.totalBorrowedCp += quote.amountCp;
+        account.lastBusinessDay = state[STATE].currentDay;
+        logTransaction(changer, character, account, 'loan', 'Issued loan ' + loanId + ' for ' + formatCp(quote.amountCp) + '. Total owed: ' + formatCp(quote.owedCp) + '. Due day: ' + String(state[STATE].currentDay + quote.termDays) + '.');
+    }
+
+    function acceptExchange(changer, character, account, quote) {
+        if (!removeCoinQty(character.id, quote.fromCoin, quote.amount)) {
+            return { ok: false, error: 'The character no longer has that coin on hand.' };
+        }
+        addCoinQty(character.id, quote.toCoin, quote.payoutUnits);
+        account.lastBusinessDay = state[STATE].currentDay;
+        logTransaction(changer, character, account, 'exchange', 'Exchanged ' + formatCoinAmount(quote.fromCoin, quote.amount) + ' into ' + formatCoinAmount(quote.toCoin, quote.payoutUnits) + '. Fee: ' + formatCp(quote.feeCp) + '.');
+        return { ok: true };
+    }
+
+    function handleAcceptQuote(msg, args) {
+        var quote = state[STATE].quotes[args.quote] || null;
+        if (!quote) return send(box('Money Changer', withMenuButton('<div>Unknown or expired quote.</div>', args.changer || null)));
+        var character = resolveActorCharacter(msg, { pc: quote.charId }, true);
+        if (!character || character.id !== quote.charId) return send(box('Money Changer', withMenuButton('<div>Select the token whose account matches this quote.</div>', quote.changerId || args.changer || null)));
+        var changer = getChanger(quote.changerId);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var account = getAccount(changer.id, character.id, true);
+
+        if (quote.type === 'exchange') {
+            var ex = acceptExchange(changer, character, account, quote);
+            if (!ex.ok) return send(box('Money Changer', withMenuButton('<div>' + esc(ex.error) + '</div>', changer.id)));
+            delete state[STATE].quotes[quote.id];
+            return send(box('Exchange Complete',
+                line('Changer', esc(changer.name)) +
+                line('Account', esc(character.get('name'))) +
+                line('Paid Out', esc(formatCoinAmount(quote.toCoin, quote.payoutUnits))) +
+                line('Fee Taken', formatCp(quote.feeCp)) +
+                '<div style="margin-top:8px;">' + menuBtn(changer.id, 'Return to Menu', 125) + '</div>'
+            ));
+        }
+
+        if (quote.type === 'loan') {
+            if (openLoans(account).length > 0) return send(box('Money Changer', withMenuButton('<div>This account already has an open loan.</div>', changer.id)));
+            if (changer.reserveCp < quote.amountCp) return send(box('Money Changer', withMenuButton('<div>The reserve is no longer sufficient for that loan.</div>', changer.id)));
+            issueLoan(changer, character, account, quote);
+            delete state[STATE].quotes[quote.id];
+            return send(box('Loan Issued',
+                line('Changer', esc(changer.name)) +
+                line('Account', esc(character.get('name'))) +
+                line('Cash Handed Over', formatCp(quote.amountCp)) +
+                line('Total Owed', formatCp(quote.owedCp)) +
+                line('Due Day', String(state[STATE].currentDay + quote.termDays)) +
+                '<div style="margin-top:8px;">' + menuBtn(changer.id, 'Return to Menu', 125) + '</div>'
+            ));
+        }
+
+        send(box('Money Changer', withMenuButton('<div>Unsupported quote type.</div>', changer.id)));
+    }
+
+    function handleLoanQuote(msg, args) {
+        var character = resolveActorCharacter(msg, args, true);
+        if (!character) return;
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var account = getAccount(changer.id, character.id, true);
+        var q = buildLoanQuote(changer, character, account, toNumber(args.amt, 0), toNumber(args.term, CONFIG.defaultLoanTermDays));
+        if (!q.ok) return send(box('Money Changer', withMenuButton('<div>' + esc(q.error) + '</div>' + line('Current Credit', String(effectiveCredit(account))) + line('Possible Maximum', computeLoanCapGp(changer, account) + ' gp'), changer.id)));
+        send(buildLoanQuoteHtml(changer, character, account, state[STATE].quotes[q.quoteId]));
+    }
+
+    function applyRepaymentToLoan(account, loan, payCp) {
+        var paid = Math.min(payCp, loan.remainingCp);
+        loan.remainingCp -= paid;
+        if (loan.remainingCp <= 0) {
+            loan.remainingCp = 0;
+            loan.status = 'paid';
+            loan.repaidDay = state[STATE].currentDay;
+            account.successfulLoans += 1;
+            adjustCredit(account, 10);
+        }
+        account.totalRepaidCp += paid;
+        return paid;
+    }
+
+    function handleRepay(msg, args) {
+        var character = resolveActorCharacter(msg, args, true);
+        if (!character) return;
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var account = getAccount(changer.id, character.id, true);
+        var loan = account.loans[args.loan] || null;
+        if (!loan || (loan.status !== 'active' && loan.status !== 'late' && loan.status !== 'defaulted')) {
+            return send(box('Money Changer', withMenuButton('<div>Unknown or closed loan.</div>', changer.id)));
+        }
+
+        var paidCp, paidLabel;
+        if (isAffirmative(args.payoff)) {
+            if (!spendTotalCpFlexible(character.id, loan.remainingCp)) {
+                return send(box('Money Changer', withMenuButton('<div>That character does not have enough total coin on hand to pay off this balance.</div>' + line('Remaining', formatCp(loan.remainingCp)) + line('On Hand', formatSheetCoinHoldings(character.id)), changer.id)));
+            }
+            paidCp = loan.remainingCp;
+            paidLabel = 'Auto paid balance';
+        } else {
+            var bundle = parsePaymentBundle(args);
+            if (!bundle.hasAny) return send(box('Money Changer', withMenuButton('<div>Enter at least one coin amount to repay.</div>', changer.id)));
+            if (bundle.totalCp > loan.remainingCp) return send(box('Money Changer', withMenuButton('<div>That payment exceeds the remaining balance. Use smaller coin amounts or Auto Pay Balance.</div>' + line('Remaining', formatCp(loan.remainingCp)), changer.id)));
+            if (!removeCoinBundle(character.id, bundle)) return send(box('Money Changer', withMenuButton('<div>That character does not have enough of the entered coins on hand.</div>' + line('Entered', esc(formatPaymentBundle(bundle))), changer.id)));
+            paidCp = bundle.totalCp;
+            paidLabel = formatPaymentBundle(bundle);
+        }
+
+        var appliedCp = applyRepaymentToLoan(account, loan, paidCp);
+        changer.reserveCp += appliedCp;
+        account.lastBusinessDay = state[STATE].currentDay;
+        logTransaction(changer, character, account, 'repayment', 'Applied ' + formatCp(appliedCp) + ' to loan ' + loan.id + '. Payment: ' + paidLabel + '. Remaining balance: ' + formatCp(loan.remainingCp) + '.');
+        send(box('Loan Payment Received',
+            line('Changer', esc(changer.name)) +
+            line('Loan', esc(loan.id)) +
+            line('Paid', esc(paidLabel)) +
+            line('Applied', formatCp(appliedCp)) +
+            line('Remaining', formatCp(loan.remainingCp)) +
+            line('Status', esc(loan.status)) +
+            '<div style="margin-top:8px;">' + menuBtn(changer.id, 'Return to Menu', 125) + '</div>'
+        ));
+    }
+
+    function handleStorageAdd(msg, args) {
+        var character = resolveActorCharacter(msg, args, true);
+        if (!character) return;
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var item = String(args.item || '').trim();
+        if (!item) return send(box('Money Changer', withMenuButton('<div>Enter an item description.</div>', changer.id)));
+        var declaredValueCp = Math.max(0, Math.round(toNumber(args.valuecp, 0)));
+        if (!declaredValueCp && args.valuegp !== undefined) declaredValueCp = Math.max(0, Math.round(toNumber(args.valuegp, 0) * 100));
+        var account = getAccount(changer.id, character.id, true);
+        normalizeStorageLedger(account);
+        if (!activeStorage(account).length) account.storageLastChargedDay = state[STATE].currentDay;
+        var id = 'S' + account.nextStorageId;
+        account.nextStorageId += 1;
+        account.storage[id] = {
+            id: id,
+            label: item,
+            declaredValueCp: declaredValueCp,
+            active: true,
+            createdDay: state[STATE].currentDay,
+            lastChargedDay: state[STATE].currentDay,
+            feesDueCp: 0
+        };
+        account.lastBusinessDay = state[STATE].currentDay;
+        send(box('Storage Opened',
+            line('Changer', esc(changer.name)) +
+            line('Account', esc(character.get('name'))) +
+            line('Storage', esc(id)) +
+            line('Item', esc(item)) +
+            line('Declared Value', formatCp(declaredValueCp, true)) +
+            line('Fee', CONFIG.storageFeeGp + ' gp per 30 days for all items on this account') +
+            '<div style="margin-top:8px;">' + menuBtn(changer.id, 'Return to Menu', 125) + '</div>'
+        ));
+    }
+
+    function handleStoragePay(msg, args) {
+        var character = resolveActorCharacter(msg, args, true);
+        if (!character) return;
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var account = getAccount(changer.id, character.id, true);
+        normalizeStorageLedger(account);
+        if (!activeStorage(account).length) return send(box('Money Changer', withMenuButton('<div>No active storage items are on this account.</div>', changer.id)));
+        var coin = String(args.coin || '').toLowerCase();
+        var amt = Math.floor(toNumber(args.amt, 0));
+        if (!coinValueCp(coin) || amt <= 0) return send(box('Money Changer', withMenuButton('<div>Enter a valid coin and positive amount.</div>', changer.id)));
+        var payCp = cpFromCoins(coin, amt);
+        if (payCp > toNumber(account.storageFeesDueCp, 0)) return send(box('Money Changer', withMenuButton('<div>That payment exceeds fees due. Use a smaller coin amount.</div>' + line('Fees Due', formatCp(account.storageFeesDueCp)), changer.id)));
+        if (!removeCoinQty(character.id, coin, amt)) return send(box('Money Changer', withMenuButton('<div>That character does not have enough ' + esc(coin) + '.</div>', changer.id)));
+        var applied = Math.min(payCp, toNumber(account.storageFeesDueCp, 0));
+        account.storageFeesDueCp -= applied;
+        changer.reserveCp += applied;
+        account.lastBusinessDay = state[STATE].currentDay;
+        send(box('Storage Fee Paid',
+            line('Account', esc(character.get('name'))) +
+            line('Applied', formatCp(applied)) +
+            line('Fees Still Due', formatCp(account.storageFeesDueCp)) +
+            '<div style="margin-top:8px;">' + menuBtn(changer.id, 'Return to Menu', 125) + '</div>'
+        ));
+    }
+
+    function handleStoragePickup(msg, args) {
+        var character = resolveActorCharacter(msg, args, true);
+        if (!character) return;
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var account = getAccount(changer.id, character.id, true);
+        var item = account.storage[args.storage] || null;
+        if (!item || !item.active) return send(box('Money Changer', withMenuButton('<div>Unknown storage item.</div>', changer.id)));
+        normalizeStorageLedger(account);
+        if (toNumber(account.storageFeesDueCp, 0) > 0) return send(box('Money Changer', withMenuButton('<div>Outstanding storage fees must be paid before pickup.</div>' + line('Fees Due', formatCp(account.storageFeesDueCp)), changer.id)));
+        item.active = false;
+        if (!activeStorage(account).length) account.storageLastChargedDay = state[STATE].currentDay;
+        account.lastBusinessDay = state[STATE].currentDay;
+        send(box('Storage Released', withMenuButton(line('Storage', esc(item.id)) + line('Item', esc(item.label)), changer.id)));
+    }
+
+    function applyStorageAging(account) {
+        normalizeStorageLedger(account);
+        if (!activeStorage(account).length) {
+            account.storageLastChargedDay = state[STATE].currentDay;
+            return;
+        }
+        var months = Math.floor((state[STATE].currentDay - toNumber(account.storageLastChargedDay, state[STATE].currentDay)) / 30);
+        if (months > 0) {
+            account.storageFeesDueCp += months * (CONFIG.storageFeeGp * 100);
+            account.storageLastChargedDay += months * 30;
+        }
+    }
+
+    function applyMaintenance(account) {
+        var months = Math.floor((state[STATE].currentDay - toNumber(account.lastMaintenanceDay, state[STATE].currentDay)) / 30);
+        var i, fee;
+        for (i = 0; i < months; i++) {
+            if (account.balanceCp > 0) {
+                fee = Math.max(1, Math.round(account.balanceCp * (CONFIG.monthlyMaintenancePct / 100)));
+                account.balanceCp = Math.max(0, account.balanceCp - fee);
+            }
+        }
+        if (months > 0) account.lastMaintenanceDay += months * 30;
+    }
+
+    function applyLoanAging(account) {
+        _.each(openLoans(account), function (loan) {
+            if (state[STATE].currentDay <= loan.dueDay) return;
+            var overdueDays = state[STATE].currentDay - loan.dueDay;
+            var overdueCycles = Math.floor(overdueDays / 30) + 1;
+            while (loan.lateCyclesApplied < overdueCycles && loan.remainingCp > 0) {
+                var lateFeeCp = Math.max(500, Math.round(loan.remainingCp * 0.10));
+                loan.remainingCp += lateFeeCp;
+                loan.lateCyclesApplied += 1;
+                loan.status = loan.lateCyclesApplied >= 3 ? 'defaulted' : 'late';
+                if (loan.lateCyclesApplied === 1) {
+                    account.lateLoans += 1;
+                    adjustCredit(account, -10);
+                } else {
+                    adjustCredit(account, -15);
+                }
+                if (loan.lateCyclesApplied === 3) {
+                    account.defaultedLoans += 1;
+                }
+            }
+        });
+    }
+
+    function handleApplyDays(msg, args) {
+        var menuTarget = args.changer || null;
+        if (!playerIsGM(msg.playerid)) return send(box('Money Changer', withMenuButton('<div>GM only.</div>', menuTarget)));
+        var days = Math.max(0, Math.floor(toNumber(args.days, 0)));
+        if (days <= 0) return send(box('Money Changer', withMenuButton('<div>Enter a positive number of days.</div>', menuTarget)));
+        state[STATE].currentDay += days;
+        _.each(_.values(state[STATE].accounts), function (byChar) {
+            _.each(_.values(byChar), function (account) {
+                applyMaintenance(account);
+                applyStorageAging(account);
+                applyLoanAging(account);
+            });
+        });
+        send(box('Time Advanced', withMenuButton(line('Days Applied', String(days)), menuTarget)));
+    }
+
+    function accountReportHtml(changer, character, account, showTransactions) {
+        var body = '';
+        body += sectionHeader('Summary');
+        body += accountSummaryHtml(changer, character, account);
+        body += sectionHeader('Loans');
+        body += activeLoanHtml(changer, account);
+        body += '<div style="margin-top:8px;color:' + CONFIG.colors.subtext + ';">Closed loans: ' + closedLoans(account).length + '</div>';
+        body += sectionHeader('Storage');
+        body += activeStorageHtml(changer, account);
+        if (showTransactions) {
+            body += sectionHeader('Recent Transactions');
+            body += transactionHistoryHtml(account);
+        }
+        return body;
+    }
+
+    function handleReport(msg, args) {
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        if (args.pc) {
+            var character = getObjById('character', args.pc);
+            if (!character) return send(box('Money Changer', withMenuButton('<div>Unknown character.</div>', changer.id)));
+            var account = getAccount(changer.id, character.id, true);
+            return send(box('Account Report: ' + changer.name, withMenuButton(accountReportHtml(changer, character, account, playerIsGM(msg.playerid)), changer.id)));
+        }
+        if (!playerIsGM(msg.playerid)) {
+            var act = resolveActorCharacter(msg, args, true);
+            if (!act) return;
+            var acct = getAccount(changer.id, act.id, true);
+            return send(box('Account Report: ' + changer.name, withMenuButton(accountReportHtml(changer, act, acct, false), changer.id)));
+        }
+        var accounts = _.values(state[STATE].accounts[changer.id] || {});
+        var body = '';
+        body += line('Changer', esc(changer.name));
+        body += line('Settlement', sizeLabel(changer.size));
+        body += line('Greed', changer.greedPct + '%');
+        body += line('Reserve', formatCp(changer.reserveCp));
+        body += line('Accounts', String(accounts.length));
+        body += sectionHeader('Accounts');
+        if (!accounts.length) {
+            body += '<div style="color:' + CONFIG.colors.subtext + ';">No accounts yet.</div>';
+        } else {
+            _.each(_.sortBy(accounts, function (a) { return a.charId; }), function (acct) {
+                var ch = getObjById('character', acct.charId);
+                body += '<div style="margin:6px 0;padding:6px;border:1px solid #333;">' +
+                    line('Account', ch ? esc(ch.get('name')) : esc(acct.charId)) +
+                    line('Deposit', formatCp(acct.balanceCp)) +
+                    line('Credit', String(acct.creditScore) + ' (effective ' + effectiveCredit(acct) + ')') +
+                    line('Open Loans', String(openLoans(acct).length)) +
+                    line('Transactions', String((acct.transactions || []).length)) +
+                    line('Storage', String(activeStorage(acct).length)) +
+                    line('Stored Value', formatCp(_.reduce(activeStorage(acct), function (m, s) { return m + toNumber(s.declaredValueCp, 0); }, 0), true)) +
+                    line('Storage Fees Due', formatCp(toNumber(acct.storageFeesDueCp, 0))) +
+                    btn('View', '!changer-report --changer|' + changer.id + ' --pc|' + acct.charId, CONFIG.colors.reportBg, CONFIG.colors.reportBorder, 90) +
+                '</div>';
+            });
+        }
+        send(box('Changer Report', withMenuButton(body, changer.id)));
+    }
+
+    function handleForgiveLoan(msg, args) {
+        if (!playerIsGM(msg.playerid)) return send(box('Money Changer', withMenuButton('<div>GM only.</div>', args.changer || null)));
+        var changer = getChanger(args.changer);
+        if (!changer) return send(box('Money Changer', withMenuButton('<div>Unknown changer.</div>', args.changer || null)));
+        var character = resolveActorCharacter(msg, args, false);
+        if (!character && args.pc) character = getObjById('character', args.pc);
+        if (!character) return send(gmChooseAccountHtml(changer, 'forgive'));
+        var account = getAccount(changer.id, character.id, true);
+        if (!args.loan) return send(gmChooseLoanHtml(changer, character, account));
+        var loan = account.loans[args.loan] || null;
+        if (!loan) return send(box('Money Changer', withMenuButton('<div>Unknown loan.</div>', changer.id)));
+        if (loan.status === 'paid' || loan.status === 'forgiven') return send(box('Money Changer', withMenuButton('<div>That loan is already closed.</div>', changer.id)));
+        if (loan.lateCyclesApplied >= 3 && account.defaultedLoans > 0) account.defaultedLoans -= 1;
+        loan.remainingCp = 0;
+        loan.status = 'forgiven';
+        loan.repaidDay = state[STATE].currentDay;
+        account.lastBusinessDay = state[STATE].currentDay;
+        logTransaction(changer, character, account, 'loan', 'Loan ' + loan.id + ' was forgiven by the GM.');
+        send(box('Loan Forgiven',
+            line('Changer', esc(changer.name)) +
+            line('Account', esc(character.get('name'))) +
+            line('Loan', esc(loan.id)) +
+            line('Status', esc(loan.status)) +
+            '<div style="margin-top:8px;">' + menuBtn(changer.id, 'Return to Menu', 125) + '</div>'
+        ));
+    }
+
+    function handleReset(msg, args) {
+        if (!playerIsGM(msg.playerid)) return send(box('Money Changer', withMenuButton('<div>GM only.</div>', args.changer || null)));
+        if (String(args.confirm || '').toLowerCase() !== 'yes') return send(box('Money Changer', withMenuButton('<div>Use --confirm|yes to wipe all money changer data.</div>', null)));
+        state[STATE].changers = {};
+        state[STATE].accounts = {};
+        state[STATE].quotes = {};
+        state[STATE].nextChangerId = 1;
+        state[STATE].nextQuoteId = 1;
+        state[STATE].currentDay = 0;
+        send(box('Money Changer', withMenuButton('<div>All money changer data reset.</div>', null)));
+    }
+
+    function handleUnknown() {
+        send(box('Money Changer',
+            withMenuButton('<div>Commands:</div>' +
+            '<div><code>!changer-menu</code></div>' +
+            '<div><code>!changer-rules</code></div>' +
+            '<div><code>!changer-add --name|Name --size|village --amt|1000</code> (GM)</div>' +
+            '<div><code>!changer-apply-days --days|30</code> (GM, also available as the Advance Time button)</div>', null)
+        ));
+    }
+
+    function handleInput(msg) {
+        if (msg.type !== 'api') return;
+        whisperTarget = String(msg.who || '').replace(' (GM)', '');
+        var content = String(msg.content || '');
+        if (content.indexOf('!changer') !== 0) return;
+
+        var args = parseArgs(content);
+        var cmd = content.split(' ')[0].toLowerCase();
+
+        switch (cmd) {
+            case '!changer-menu':
+                return handleMenu(msg, args);
+            case '!changer-rules':
+                return handleRules(msg, args);
+            case '!changer-add':
+                return handleAddChanger(msg, args);
+            case '!changer-remove':
+                return handleRemoveChanger(msg, args);
+            case '!changer-set-reserve':
+                return handleSetReserve(msg, args);
+            case '!changer-reroll-greed':
+                return handleRerollGreed(msg, args);
+            case '!changer-adjust-credit':
+                return handleAdjustCredit(msg, args);
+            case '!changer-deposit':
+                return handleDeposit(msg, args);
+            case '!changer-withdraw':
+                return handleWithdraw(msg, args);
+            case '!changer-exchange-quote':
+                return handleExchangeQuote(msg, args);
+            case '!changer-accept-quote':
+                return handleAcceptQuote(msg, args);
+            case '!changer-loan-quote':
+                return handleLoanQuote(msg, args);
+            case '!changer-repay':
+                return handleRepay(msg, args);
+            case '!changer-storage-add':
+                return handleStorageAdd(msg, args);
+            case '!changer-storage-pay':
+                return handleStoragePay(msg, args);
+            case '!changer-storage-pickup':
+                return handleStoragePickup(msg, args);
+            case '!changer-apply-days':
+                return handleApplyDays(msg, args);
+            case '!changer-report':
+                return handleReport(msg, args);
+            case '!changer-forgive-loan':
+                return handleForgiveLoan(msg, args);
+            case '!changer-reset':
+                return handleReset(msg, args);
+            default:
+                return handleUnknown();
+        }
+    }
+
+    return {
+        CheckInstall: stateInit,
+        RegisterEventHandlers: registerEventHandlers
+    };
+}());
+
+on('ready', function () {
+    'use strict';
+    MoneyChanger.CheckInstall();
+    MoneyChanger.RegisterEventHandlers();
+});
